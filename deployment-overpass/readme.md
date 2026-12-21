@@ -1,6 +1,6 @@
-# Local Overpass API with Docker
+# Local Overpass API with WSL containers
 
-This setup runs a local instance of **Overpass API** using Docker, imports OpenStreetMap data for all of Europe, and keeps the local database synchronized using incremental OSM updates for the same region.
+This setup runs a local instance of **Overpass API** using `wslc`, imports OpenStreetMap data for all of Europe, and keeps the local database synchronized using incremental OSM updates for the same region.
 
 > Overpass Turbo is the web-based query interface. This container runs **Overpass API**, the backend service that exposes the `/api/interpreter` endpoint.
 
@@ -8,35 +8,34 @@ This setup runs a local instance of **Overpass API** using Docker, imports OpenS
 
 Install:
 
-- Docker
-- Docker Compose v2
+- WSL 2.9.3 or later
+- The built-in `wslc` container CLI
 
 Verify the installation:
 
-```bash
-docker --version
-docker compose version
+```powershell
+wsl --update
+wsl --version
+wslc version
 ```
+
+To start WSL containers, run the commands below from PowerShell. Verify with `wslc run --rm hello-world`.
 
 ---
 
-## 1. Docker Compose configuration
+## 1. WSL container configuration
 
-The configuration is provided in [docker-compose.yml](./docker-compose.yml). Run the Docker Compose commands below from this directory.
+The container uses the `wiktorn/overpass-api:latest` image. The database is stored in the `overpass-db` directory relative to the directory from which `wslc` is executed, so it remains available across container restarts and updates.
 
 The initial import downloads `https://download.geofabrik.de/europe-latest.osm.pbf` and converts it before importing it into Overpass. Europe requires substantially more disk space, memory, and import time than a single-country extract; allow space for the download, conversion, and expanded database.
 
 The image saves the PBF download as `/db/planet.osm.bz2` despite its format. The preprocessing command must explicitly read that file as PBF (`-F pbf`), write the converted XML/BZip2 data to a separate file, and replace the download only after successful conversion. Both files occupy disk space during conversion.
 
-The local database is persisted in:
+The local database is persisted in `.\overpass-db` when the command is executed from the `deployment-overpass` directory.
 
-```text
-./overpass-db
-```
+Do not remove this directory unless you want to rebuild the database from scratch.
 
-Do not delete this directory unless you want to rebuild the database from scratch.
-
-If this directory already contains an Italy-only database, changing the download and update URLs does not turn it into a Europe database. Stop the container with `docker compose down`, move the existing `overpass-db` directory to a backup location, and start again to import Europe into a new database. Do not apply Europe replication diffs using the old Italy replication state.
+If an existing Italy-only database is present, changing the download and update URLs does not turn it into a Europe database. Stop and remove the container, move or delete the existing `overpass-db` directory, and start again to import Europe into a new database. Do not apply Europe replication diffs using the old Italy replication state.
 
 ---
 
@@ -44,14 +43,27 @@ If this directory already contains an Italy-only database, changing the download
 
 Start the container:
 
-```bash
-docker compose up -d
+```powershell
+New-Item -ItemType Directory -Force -Path (Join-Path $PWD "overpass-db")
+wslc run -d --restart unless-stopped --name overpass-for-proximity `
+  -p 8080:80 `
+  -v "$((Get-Location).Path)\overpass-db:/db" `
+  -e OVERPASS_MODE=init `
+  -e OVERPASS_PLANET_URL=https://download.geofabrik.de/europe-latest.osm.pbf `
+  -e "OVERPASS_PLANET_PREPROCESS=osmium cat /db/planet.osm.bz2 -F pbf -f osm.bz2 -o /db/planet.converted.osm.bz2 --overwrite && mv /db/planet.converted.osm.bz2 /db/planet.osm.bz2" `
+  -e OVERPASS_DIFF_URL=https://download.geofabrik.de/europe-updates/ `
+  -e OVERPASS_UPDATE_SLEEP=3600 `
+  -e OVERPASS_META=no `
+  -e OVERPASS_COMPRESSION=lz4 `
+  -e OVERPASS_RULES_LOAD=10 `
+  -e OVERPASS_STOP_AFTER_INIT=false `
+  wiktorn/overpass-api:latest
 ```
 
 Monitor initialization:
 
-```bash
-docker compose logs -f overpass
+```powershell
+wslc logs -f overpass-for-proximity
 ```
 
 The first startup can take a significant amount of time because the Europe dataset must be downloaded, converted, and imported into the Overpass database.
@@ -64,7 +76,7 @@ http://localhost:8080/api/interpreter
 
 ### Troubleshooting initialization
 
-An `Empty reply from server` response during initialization means the HTTP service may not have started yet. Check `docker compose logs -f overpass` and wait for `Overpass container ready to receive requests` before testing the API.
+An `Empty reply from server` response during initialization means the HTTP service may not have started yet. Check `wslc logs -f overpass-for-proximity` and wait for `Overpass container ready to receive requests` before testing the API.
 
 The large `/db/planet.osm.bz2` file is the initial download, not the finished database. Removing it after a successful import is normal; the database remains in `/db/db`, with `/db/init_done` marking completed initialization.
 
@@ -75,15 +87,17 @@ When reading from STDIN you need to use the --input-format/-F option
 to specify the file format. Or are you missing a file name argument?
 ```
 
-means the preprocessing command did not supply the input file. Use the complete command in [docker-compose.yml](./docker-compose.yml).
+means the preprocessing command did not supply the input file. Use the complete environment value shown in the start command above.
 
-After correcting the Compose configuration, apply it with:
+After correcting the container configuration, recreate it with:
 
-```bash
-docker compose up -d --force-recreate overpass
+```powershell
+wslc stop overpass-for-proximity
+wslc remove overpass-for-proximity
+# Run the complete wslc run command from section 2 again
 ```
 
-**If initialization is incomplete, recreating the container starts the Europe download again from the beginning.** A plain `docker compose restart` does not apply changed environment variables. Do not delete `overpass-db` to fix a preprocessing command.
+**If initialization is incomplete, recreating the container starts the Europe download again from the beginning.** A plain `wslc restart` does not apply changed environment variables. Do not delete the `overpass-db` directory to fix a preprocessing command.
 
 Use `curl -sS` instead of `curl -s` when diagnosing requests so connection errors are visible.
 
@@ -94,11 +108,13 @@ Use `curl -sS` instead of `curl -s` when diagnosing requests so connection error
 For example, search for the city of Rome:
 
 ```bash
-curl -s -X POST http://localhost:8080/api/interpreter \
+curl -sS --max-time 60 -X POST http://localhost:8080/api/interpreter \
   --data-urlencode 'data=[out:json];node["place"="city"]["name"="Roma"];out;'
 ```
 
 A successful response should contain one or more OSM elements describing Rome.
+
+If the command reports `curl: (52) Empty reply from server`, the API has not returned an HTTP response; this is not an empty query result. Check initialization and container restarts as described above. In PowerShell, use `curl.exe` and place the command on one line instead of using Bash's `\` line continuation.
 
 ---
 
@@ -151,7 +167,7 @@ The container periodically retrieves incremental OSM changes from:
 https://download.geofabrik.de/europe-updates/
 ```
 
-The update interval is configured by `OVERPASS_UPDATE_SLEEP` in [docker-compose.yml](./docker-compose.yml), set to `3600` seconds. This means that the container checks for updates every hour; new diffs become available according to Geofabrik's publication schedule.
+The update interval is configured by `OVERPASS_UPDATE_SLEEP`, set to `3600` seconds in the start command. This means that the container checks for updates every hour; new diffs become available according to Geofabrik's publication schedule.
 
 The local replication state is persisted together with the database, so restarting the container does not normally require downloading and importing Europe again.
 
@@ -161,8 +177,8 @@ The local replication state is persisted together with the database, so restarti
 
 To trigger the Overpass update process manually:
 
-```bash
-docker exec -it overpass /app/bin/update_overpass.sh
+```powershell
+wslc exec -it overpass-for-proximity /app/bin/update_overpass.sh
 ```
 
 The script retrieves the missing replication diffs and applies them to the existing database.
@@ -191,8 +207,8 @@ The container stores the current OSM replication state in:
 
 Inspect it with:
 
-```bash
-docker exec overpass cat /db/replicate_id
+```powershell
+wslc exec overpass-for-proximity cat /db/replicate_id
 ```
 
 The update mechanism uses this state to determine which incremental changes must be downloaded next.
@@ -209,45 +225,37 @@ The persistent Overpass update log is available at:
 
 Display the latest entries with:
 
-```bash
-docker exec overpass tail -50 /db/changes.log
+```powershell
+wslc exec overpass-for-proximity tail -50 /db/changes.log
 ```
 
 To monitor the container itself:
 
-```bash
-docker compose logs -f overpass
+```powershell
+wslc logs -f overpass-for-proximity
 ```
 
 ---
 
-## 9. Update the Docker image
+## 9. Update the container image
 
 To update Overpass API itself:
 
-```bash
-docker compose pull
-docker compose up -d
+```powershell
+wslc pull wiktorn/overpass-api:latest
+wslc stop overpass-for-proximity
+wslc remove overpass-for-proximity
+# Run the complete wslc run command from section 2 again
 ```
 
-Docker Compose downloads the current image and recreates the container when necessary.
+`wslc pull` downloads the current image; recreate the container to apply it.
 
-The Overpass database is preserved because it is stored outside the container in:
+The Overpass database is preserved because it is stored in the `overpass-db` directory relative to the directory from which `wslc` is executed.
 
-```text
-./overpass-db
-```
+Old unused container images can be removed with:
 
-Alternatively:
-
-```bash
-docker compose up -d --pull always
-```
-
-Old unused Docker images can be removed with:
-
-```bash
-docker image prune
+```powershell
+wslc image prune
 ```
 
 ---
@@ -256,26 +264,26 @@ docker image prune
 
 ### Start
 
-```bash
-docker compose up -d
+```powershell
+# Run the complete wslc run command from section 2
 ```
 
 ### Stop
 
-```bash
-docker compose down
+```powershell
+wslc stop overpass-for-proximity
 ```
 
 ### Restart
 
-```bash
-docker compose restart overpass
+```powershell
+wslc restart overpass-for-proximity
 ```
 
 ### Follow logs
 
-```bash
-docker compose logs -f overpass
+```powershell
+wslc logs -f overpass-for-proximity
 ```
 
 ### Check OSM data timestamp
@@ -286,37 +294,33 @@ curl -s -X POST http://localhost:8080/api/interpreter  --data-urlencode 'data=[o
 
 ### Force an update
 
-```bash
-docker exec -it overpass /app/bin/update_overpass.sh
+```powershell
+wslc exec -it overpass-for-proximity /app/bin/update_overpass.sh
 ```
 
 ### Check replication state
 
-```bash
-docker exec overpass cat /db/replicate_id
+```powershell
+wslc exec overpass-for-proximity cat /db/replicate_id
 ```
 
 ### Check update log
 
-```bash
-docker exec overpass tail -50 /db/changes.log
+```powershell
+wslc exec overpass-for-proximity tail -50 /db/changes.log
 ```
 
-### Update the Docker image
+### Update the container image
 
-```bash
-docker compose pull
-docker compose up -d
+```powershell
+wslc pull wiktorn/overpass-api:latest
+wslc stop overpass-for-proximity
+wslc remove overpass-for-proximity
+# Run the complete wslc run command from section 2 again
 ```
 
 ## Persistence
 
-The directory:
-
-```text
-./overpass-db
-```
-
-contains the persistent Overpass database and synchronization state.
+The `overpass-db` directory contains the persistent Overpass database and synchronization state.
 
 **Do not delete it** during normal container updates or restarts.
