@@ -107,14 +107,13 @@ Use `curl -sS` instead of `curl -s` when diagnosing requests so connection error
 
 For example, search for the city of Rome:
 
-```bash
-curl -sS --max-time 60 -X POST http://localhost:8080/api/interpreter \
-  --data-urlencode 'data=[out:json];node["place"="city"]["name"="Roma"];out;'
+```powershell
+curl.exe -sS --max-time 60 -X POST http://localhost:8080/api/interpreter --data-urlencode 'data=[out:json];node["place"="city"]["name"="Roma"];out;'
 ```
 
 A successful response should contain one or more OSM elements describing Rome.
 
-If the command reports `curl: (52) Empty reply from server`, the API has not returned an HTTP response; this is not an empty query result. Check initialization and container restarts as described above. In PowerShell, use `curl.exe` and place the command on one line instead of using Bash's `\` line continuation.
+If the command reports `curl: (52) Empty reply from server`, the API has not returned an HTTP response; this is not an empty query result. Check initialization and container restarts as described above. In PowerShell, use `curl.exe` as shown above.
 
 ---
 
